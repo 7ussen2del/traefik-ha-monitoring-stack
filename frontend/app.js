@@ -8,13 +8,18 @@ const emptyState = document.getElementById('empty-state');
 const taskCount = document.getElementById('task-count');
 const errorMessage = document.getElementById('error-message');
 const refreshButton = document.getElementById('refresh-button');
+const API_KEY = '400004e6d90b8948ec0fb773714860c5';
 
 // Small helper for all API calls.
 // It throws an Error with the server's message when the request fails.
 async function request(url, options = {}) {
   const response = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
     ...options,
+    headers: { 
+	 'Content-Type': 'application/json',
+         'X-API-Key': API_KEY ,
+         ...options.headers,
+    },
   });
 
   if (!response.ok) {

@@ -27,6 +27,10 @@ services:
       - "--accesslog=true"
       ##
       - "--accesslog.format=json"
+      ## MySql replica
+      - "--entrypoints.mysql.address=:3306"
+      - "--providers.file.filename=/etc/traefik/dynamic.yml"
+      - "--providers.file.watch=true"
     labels:
     - "traefik.enable=true"
     - "traefik.http.routers.dashboard.rule=Host(`traefik.hussien.store`)"
@@ -35,16 +39,18 @@ services:
     - "traefik.http.routers.dashboard.service=api@internal"
     - "traefik.http.routers.dashboard.middlewares=dashboard-auth"
     - "traefik.http.middlewares.dashboard-auth.basicauth.users=admin:$$2y$$05$$288hrpsW5ckQs0vVPvvZMeNhEAZDNRTbPddmgdonFg4ki37u.H/e6"
-
     ports:
       - "80:80"
       - "443:443"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - traefik_certs:/letsencrypt
+      - ./traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
     networks:
       - frontend_net
       - backend_net
+      - db_net
+      - monitoring_net
     restart: unless-stopped
 
   frontend:
@@ -61,6 +67,9 @@ services:
       - "traefik.http.routers.frontend.priority=1"
       - "traefik.http.routers.frontend.tls.certresolver=letsencrypt"
       - "traefik.http.services.frontend.loadbalancer.server.port=80"
+      - "traefik.http.middlewares.front-ratelimit.ratelimit.average=100"
+      - "traefik.http.middlewares.front-ratelimit.ratelimit.burst=200"
+      - "traefik.http.routers.frontend.middlewares=front-ratelimit"
     restart: unless-stopped
 
   backend:
@@ -81,16 +90,24 @@ services:
       - "traefik.http.routers.backend.priority=100"
       - "traefik.http.routers.backend.tls.certresolver=letsencrypt"
       - "traefik.http.services.backend.loadbalancer.server.port=3000"
+      - "traefik.http.middlewares.api-ratelimit.ratelimit.average=10"
+      - "traefik.http.middlewares.api-ratelimit.ratelimit.burst=20"
+      - "traefik.http.middlewares.api-key-auth.forwardauth.address=http://backend:3000/internal/verify-key"
+      - "traefik.http.middlewares.api-key-auth.forwardauth.trustForwardHeader=true"
+      - "traefik.http.routers.backend.middlewares=api-ratelimit,api-key-auth"
     restart: unless-stopped
     depends_on:
-      db:
+      db-primary:
+        condition: service_healthy
+      db-replica:
         condition: service_healthy
       redis:
         condition: service_healthy
 
-  db:
-    image: mysql:8.0
-    container_name: my-todo-db
+  db-primary:
+    build: ./db
+    image: db:v2
+    command: --server-id=1
     env_file:
       - ./db.env
     volumes:
@@ -105,6 +122,7 @@ services:
       retries: 20
       start_period: 30s
     restart: unless-stopped
+
   redis:
     image: redis:latest
     container_name: my-todo-redis
@@ -121,6 +139,112 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
+  
+
+  db-replica:
+    build: ./db
+    image: db:v2
+    command: --server-id=2  --read-only=1
+    env_file:
+      - ./db.env
+    volumes:
+      - db_replica_data:/var/lib/mysql
+    networks:
+      - db_net
+    healthcheck:
+      test: ["CMD-SHELL","mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      timeout: 20s
+      interval: 5s
+      retries: 20
+      start_period: 30s
+    restart: unless-stopped
+
+  db-watchdog:
+    image: mysql:8.0
+    container_name: db-watchdog
+    env_file:
+      - ./db.env
+    volumes:
+      - ./watchdog/failover.sh:/failover.sh:ro
+      - ./traefik:/traefik
+    networks:
+      - db_net
+    entrypoint: ["/bin/bash", "/failover.sh"]
+    depends_on:
+      db-primary:
+        condition: service_healthy
+      db-replica:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db-backup:
+    build: ./backup
+    image: db-backup:v2
+    container_name: db-backup
+    env_file:
+      - ./db.env
+    environment:
+      - BACKUP_SCHEDULE=0 2 * * *
+    volumes:
+      - db_backups:/backups
+    networks:
+      - db_net
+    depends_on:
+      db-replica:
+        condition: service_healthy
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    networks:
+      - monitoring_net
+    mem_limit: 300m
+    restart: unless-stopped
+
+  cadvisor:
+    image: ghcr.io/google/cadvisor:v0.61.1
+    container_name: cadvisor
+    command: ["--housekeeping_interval=15s", "--docker_only=true"]
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:rw
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    networks: ["monitoring_net"]
+    mem_limit: 150m
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=ChangeMe123!
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+    networks:
+      - monitoring_net
+    mem_limit: 250m
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=test_monitoring_net"
+      - "traefik.http.routers.grafana.rule=Host(`grafana.hussien.store`)"
+      - "traefik.http.routers.grafana.entrypoints=websecure"
+      - "traefik.http.routers.grafana.tls.certresolver=letsencrypt"
+      - "traefik.http.services.grafana.loadbalancer.server.port=3000"
+    depends_on:
+      - prometheus
+    restart: unless-stopped
 
 networks:
   frontend_net:
@@ -134,9 +258,14 @@ networks:
     name: db_net
     driver: bridge
     internal: true
+  monitoring_net:
 
 volumes:
+  prometheus_data:
   db_data:
+  db_replica_data:
+  db_backups:
   redis-data:
     driver: local
   traefik_certs:
+  grafana_data:

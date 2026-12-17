@@ -23,6 +23,14 @@ async function invalidateTasksCache() {
   }
 }
 
+app.get('/internal/verify-key', (req, res) => {
+  const apiKey = req.headers['x-api-key'];
+  if (apiKey && apiKey === process.env.API_KEY) {
+    return res.sendStatus(200);
+  }
+  return res.status(401).json({ error: 'Invalid or missing API Key' });
+});
+
 app.get('/api/health', async (req, res) => {
   try {
     await pool.query('SELECT 1');
