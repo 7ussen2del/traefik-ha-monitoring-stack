@@ -1,26 +1,19 @@
 tcp:
   routers:
     mysql-router:
-      entryPoints:
-        - mysql
+      entryPoints: ["mysql"]
       rule: "HostSNI(`*`)"
       service: mysql-weighted
 
   services:
     mysql-weighted:
       weighted:
-        services:
-          - name: mysql-primary
-            weight: 1
-          - name: mysql-replica
-            weight: 0
+        services: [{name: mysql-primary, weight: 1}, {name: mysql-replica, weight: 0}]
 
     mysql-primary:
       loadBalancer:
-        servers:
-          - address: "db-primary:3306"
+        servers: [{address: "db-primary:3306"}]
 
     mysql-replica:
       loadBalancer:
-        servers:
-          - address: "db-replica:3306"
+        servers: [{address: "db-replica:3306"}]

@@ -147,6 +147,12 @@ services:
     command: --server-id=2  --read-only=1
     env_file:
       - ./db.env
+    environment:
+      MYSQL_DATABASE: ""
+      MYSQL_USER: ""
+      MYSQL_PASSWORD: ""
+    tmpfs:
+      - /docker-entrypoint-initdb.d
     volumes:
       - db_replica_data:/var/lib/mysql
     networks:

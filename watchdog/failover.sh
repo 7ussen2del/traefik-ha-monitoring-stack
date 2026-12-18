@@ -27,9 +27,13 @@ while true; do
   if [ "$FAIL_COUNT" -ge "$MAX_FAILS" ]; then
     echo "[Watchdog] Primary is DOWN! Promoting $REPLICA_HOST..."
 
-    # 1. Disable read-only mode on the replica and promote it to accept writes
+     # 1. Fencing: try to lock old primary in case it's only a brief network blip
+    mysql -h "$PRIMARY_HOST" -uroot -p"$MYSQL_ROOT_PASSWORD" --connect-timeout=2 \
+      -e "SET GLOBAL super_read_only = ON;" >/dev/null 2>&1 || true
+
+    # 2. Promote replica in memory only (keeps PERSIST_ONLY protection on restart)
     mysql -h "$REPLICA_HOST" -uroot -p"$MYSQL_ROOT_PASSWORD" \
-      -e "STOP REPLICA; RESET REPLICA ALL; SET GLOBAL read_only = OFF; SET GLOBAL super_read_only = OFF;"
+      -e "STOP REPLICA; RESET REPLICA ALL; SET GLOBAL super_read_only = OFF; SET GLOBAL read_only = OFF;"
 
     # 2. Update Traefik dynamic.yml to route 100% of traffic to the replica
     cat <<'YAML' > "$DYNAMIC_FILE"
